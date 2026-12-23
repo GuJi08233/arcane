@@ -1,0 +1,254 @@
+name: Fork Release (GHCR & Agent Binaries)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (leave blank to auto-generate, e.g. v3.4.2-20261223-abc1234)
+        required: false
+        type: string
+      platforms:
+        description: Container target platforms
+        required: true
+        default: linux/amd64
+        type: choice
+        options:
+          - linux/amd64
+          - linux/amd64,linux/arm64
+      publish_release:
+        description: Build arcane-agent binaries and publish a GitHub Release
+        required: true
+        default: true
+        type: boolean
+  push:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: fork-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    if: github.repository != 'getarcaneapp/arcane'
+    runs-on: ubuntu-latest
+    outputs:
+      owner_lower: ${{ steps.meta.outputs.owner_lower }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      revision: ${{ steps.meta.outputs.revision }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      build_time: ${{ steps.meta.outputs.build_time }}
+      platforms: ${{ steps.meta.outputs.platforms }}
+      publish_release: ${{ steps.meta.outputs.publish_release }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compute metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          owner_lower="${REPO_OWNER,,}"
+          short_sha="${COMMIT_SHA:0:7}"
+          build_time="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          base_version="$(jq -r '.version // "0.0.0"' .arcane.json)"
+
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            tag="$REF_NAME"
+            platforms="linux/amd64"
+            publish_release="true"
+          else
+            if [[ -n "$INPUT_TAG" ]]; then
+              tag="$INPUT_TAG"
+              [[ "$tag" == v* ]] || tag="v${tag}"
+            else
+              tag="v${base_version}-$(date -u '+%Y%m%d')-${short_sha}"
+            fi
+            platforms="${INPUT_PLATFORMS:-linux/amd64}"
+            publish_release="${INPUT_PUBLISH_RELEASE:-true}"
+          fi
+
+          if [[ ! "$tag" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+            echo "::error::Invalid release tag (only letters, digits, '.', '_', '-' allowed): $tag"
+            exit 1
+          fi
+
+          version="${tag#v}"
+
+          {
+            echo "owner_lower=${owner_lower}"
+            echo "tag=${tag}"
+            echo "version=${version}"
+            echo "revision=${COMMIT_SHA}"
+            echo "short_sha=${short_sha}"
+            echo "build_time=${build_time}"
+            echo "platforms=${platforms}"
+            echo "publish_release=${publish_release}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Fork Release Metadata"
+            echo "- **Tag**: \`${tag}\`"
+            echo "- **Version**: \`${version}\`"
+            echo "- **Platforms**: \`${platforms}\`"
+            echo "- **Manager Image**: \`ghcr.io/${owner_lower}/arcane-manager:${tag}\`"
+            echo "- **Agent Image**: \`ghcr.io/${owner_lower}/arcane-agent:${tag}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-images:
+    name: Build & push ${{ matrix.name }} image
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: manager
+            dockerfile: docker/Dockerfile
+            image_name: arcane-manager
+          - name: agent
+            dockerfile: docker/Dockerfile-agent
+            image_name: arcane-agent
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up QEMU
+        if: needs.prepare.outputs.platforms != 'linux/amd64'
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ needs.prepare.outputs.platforms }}
+          push: true
+          tags: |
+            ghcr.io/${{ needs.prepare.outputs.owner_lower }}/${{ matrix.image_name }}:latest
+            ghcr.io/${{ needs.prepare.outputs.owner_lower }}/${{ matrix.image_name }}:${{ needs.prepare.outputs.tag }}
+            ghcr.io/${{ needs.prepare.outputs.owner_lower }}/${{ matrix.image_name }}:sha-${{ needs.prepare.outputs.short_sha }}
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.version }}
+            REVISION=${{ needs.prepare.outputs.revision }}
+            BUILD_TIME=${{ needs.prepare.outputs.build_time }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.revision }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+          cache-from: type=gha,scope=fork-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=fork-${{ matrix.name }}
+
+  release-binaries:
+    name: Build & publish arcane-agent binaries
+    needs: [prepare, build-images]
+    if: needs.prepare.outputs.publish_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+
+      - name: Cache Go modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: arcane-fork-go-${{ runner.os }}-${{ hashFiles('go.work.sum', '*/go.sum') }}
+          restore-keys: arcane-fork-go-${{ runner.os }}-
+
+      - name: Build static arcane-agent binaries
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+          BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          cd backend
+          for arch in amd64 arm64; do
+            echo "Building arcane-agent for linux/${arch}..."
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" \
+              go build \
+              -tags exclude_frontend \
+              -ldflags "-w -s -X getarcane.dev/arcane/v3/internal/config.Version=${VERSION} -X getarcane.dev/arcane/v3/internal/config.Revision=${REVISION} -X getarcane.dev/arcane/v3/internal/config.BuildTime=${BUILD_TIME}" \
+              -trimpath \
+              -o "../dist/arcane-agent_linux_${arch}" \
+              ./cmd/main.go
+          done
+
+          cd ../dist
+          sha256sum arcane-agent_linux_amd64 arcane-agent_linux_arm64 > SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          OWNER_LOWER: ${{ needs.prepare.outputs.owner_lower }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          COMMIT_SHA: ${{ needs.prepare.outputs.revision }}
+        run: |
+          set -euo pipefail
+
+          cat <<EOF > "$RUNNER_TEMP/release-notes.md"
+          ### Container Images (GHCR)
+          - Manager: \`ghcr.io/${OWNER_LOWER}/arcane-manager:${TAG}\` (also tagged \`:latest\`)
+          - Agent: \`ghcr.io/${OWNER_LOWER}/arcane-agent:${TAG}\` (also tagged \`:latest\`)
+
+          ### Agent Binaries (for systemd)
+          - \`arcane-agent_linux_amd64\`
+          - \`arcane-agent_linux_arm64\`
+          - \`SHA256SUMS.txt\`
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+          else
+            gh release create "$TAG" dist/* \
+              --target "$COMMIT_SHA" \
+              --title "$TAG" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
