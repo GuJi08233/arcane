@@ -11,11 +11,15 @@
 	import { queryKeys } from '#lib/query/query-keys.js';
 	import type { ContainerStatusCounts } from '#lib/types/container.js';
 	import { pinViewAction } from '#lib/utils/dashboard-layout.js';
-	import { ENVIRONMENT_FILTER, environmentFilterIds, hasShownPermission, readableEnvironments } from '#lib/utils/environments.js';
+	import {
+		ENVIRONMENT_FILTER,
+		environmentFilterIds,
+		hasShownPermission,
+		readableEnvironments
+	} from '#lib/utils/environments.js';
 	import { ResourceListPageState } from '#lib/utils/resource-list-page.svelte.js';
 	import { confirmAndApplyAllUpdates } from '#lib/utils/update-actions.js';
 
-	import ContainerEnvironmentSync from './components/container-environment-sync.svelte';
 	import ContainerTable from './components/container-table.svelte';
 
 	let { data } = $props();
@@ -23,7 +27,6 @@
 
 	const pageState = new ResourceListPageState(untrack(() => data.containerRequestOptions));
 	let containerTable: { retryHostnames(): Promise<void> } | undefined = $state();
-	let hasSeenEnvironmentSync = $state(false);
 	let isApplyingUpdates = $state(false);
 
 	const countsFallback: ContainerStatusCounts = {
@@ -57,22 +60,6 @@
 		await Promise.all([containersQuery.refetch(), containerTable?.retryHostnames()]);
 	}
 
-	function handleEnvironmentChange() {
-		if (!hasSeenEnvironmentSync) {
-			hasSeenEnvironmentSync = true;
-			return;
-		}
-
-		pageState.selectedIds = [];
-		pageState.requestOptions = {
-			...pageState.requestOptions,
-			pagination: {
-				page: 1,
-				limit: pageState.requestOptions.pagination?.limit ?? containers.pagination?.itemsPerPage ?? 20
-			}
-		};
-	}
-
 	const containerStatusCounts = $derived(resourcesReady ? (containers.counts ?? countsFallback) : countsFallback);
 
 	const canCreateContainers = $derived(hasShownPermission('containers:create'));
@@ -98,7 +85,8 @@
 				onclick: () =>
 					confirmAndApplyAllUpdates({
 						setLoading: (loading) => (isApplyingUpdates = loading),
-						onRefresh: () => queryClient.invalidateQueries({ queryKey: queryKeys.containers.listPrefix(pageState.scope) })
+						onRefresh: () =>
+							queryClient.invalidateQueries({ queryKey: queryKeys.containers.listPrefix(pageState.scope) })
 					}),
 				loading: isApplyingUpdates,
 				disabled: !resourcesReady || isApplyingUpdates
@@ -159,10 +147,6 @@
 		}
 	]);
 </script>
-
-{#key pageState.scope}
-	<ContainerEnvironmentSync onActivate={handleEnvironmentChange} />
-{/key}
 
 <ResourcePageLayout title={m.containers()} {actionButtons} {statCards}>
 	{#snippet mainContent()}

@@ -40,13 +40,14 @@
 	}));
 	const settings = $derived(isLocal ? settingsStore.resolved : settingsQuery.data);
 	const baseServerUrl = $derived(settings?.values.baseServerUrl ?? 'http://localhost');
-	type PortBadgePort = ContainerPort | ServicePort;
+	type PortBadgePort = (ContainerPort | ServicePort) & { service?: string };
 
 	type NormalizedPort = {
 		hostPort: string | null;
 		containerPort: string;
 		proto?: string;
 		ips: string[];
+		services: string[];
 		isPublished: boolean;
 	};
 
@@ -76,6 +77,7 @@
 			containerPort: getPrivatePort(p),
 			proto: getProto(p),
 			ips: [ip],
+			services: p.service ? [p.service] : [],
 			isPublished: hostPort !== null
 		};
 	}
@@ -87,7 +89,11 @@
 	// Bindings that differ only by host IP (e.g. 0.0.0.0 and ::) share one badge.
 	function uniquePorts(list: PortBadgePort[]): NormalizedPort[] {
 		return Array.from(Map.groupBy(list.map(normalize), portKey).values(), (group) =>
-			group.reduce((merged, n) => ({ ...merged, ips: [...new Set([...merged.ips, ...n.ips])] }))
+			group.reduce((merged, n) => ({
+				...merged,
+				ips: [...new Set([...merged.ips, ...n.ips])],
+				services: [...new Set([...merged.services, ...n.services])]
+			}))
 		).sort((a, b) => {
 			if (a.isPublished !== b.isPublished) {
 				return a.isPublished ? -1 : 1;
@@ -105,14 +111,16 @@
 	const published = $derived(visiblePorts.filter((p) => p.isPublished));
 	const exposedOnly = $derived(hideExposed ? [] : visiblePorts.filter((p) => !p.isPublished));
 	const hiddenCount = $derived(
-		hideExposed ? allPorts.filter((p) => p.isPublished).length - published.length : allPorts.length - visiblePorts.length
+		hideExposed
+			? allPorts.filter((p) => p.isPublished).length - published.length
+			: allPorts.length - visiblePorts.length
 	);
 </script>
 
 {#if allPorts.length === 0}
 	<span class="text-xs text-muted-foreground">{m.containers_no_ports()}</span>
 {:else}
-	<div class="flex gap-1.5 {wrap ? 'flex-wrap' : 'flex-nowrap'}">
+	<div class={['flex gap-1.5', wrap ? 'flex-wrap' : 'flex-nowrap']}>
 		{#each published as p (portKey(p))}
 			<ArcaneTooltip.Root interactive>
 				<ArcaneTooltip.Trigger>
@@ -133,18 +141,23 @@
 							<span class="flex items-center pr-2.5 pl-0.5 leading-none text-muted-foreground tabular-nums">
 								<ArrowRightIcon class="size-3.5 shrink-0 opacity-50" />
 								<span>
-									<span class="text-foreground">{p.containerPort}</span>{#if p.proto}<span class="lowercase opacity-70">
-											/{p.proto}
-										</span>{/if}
+									<span class="text-foreground">{p.containerPort}</span>{#if p.proto}
+										<span class="lowercase opacity-70">/{p.proto}</span>
+									{/if}
 								</span>
 							</span>
 						</a>
 					{/snippet}
 				</ArcaneTooltip.Trigger>
 				<ArcaneTooltip.Content>
+					{#if p.services.length > 0}
+						<p class="text-xs font-medium">{m.swarm_service()}: {p.services.join(', ')}</p>
+					{/if}
 					{#each p.ips as ip (ip)}
 						<p class="text-xs">
-							{m.published()}: {ip.includes(':') ? `[${ip}]` : ip}:{p.hostPort} → {p.containerPort}{p.proto ? `/${p.proto}` : ''}
+							{m.published()}: {ip.includes(':') ? `[${ip}]` : ip}:{p.hostPort} → {p.containerPort}{p.proto
+								? `/${p.proto}`
+								: ''}
 						</p>
 					{/each}
 					<p class="mt-1 text-xs text-muted-foreground">

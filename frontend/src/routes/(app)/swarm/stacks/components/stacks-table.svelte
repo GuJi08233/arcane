@@ -11,6 +11,7 @@
 	import RowActionsMenu from '#lib/components/arcane-table/row-actions-menu.svelte';
 	import { openConfirmDialog } from '#lib/components/confirm-dialog/index.js';
 	import IfPermitted from '#lib/components/if-permitted.svelte';
+	import { EmptyState } from '#lib/components/states/index.js';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
 	import { LayersIcon, InspectIcon, TrashIcon, StopIcon, PlayIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
@@ -86,14 +87,14 @@
 		};
 	}
 
-	const columns = [
+	const columns = $derived([
 		{ accessorKey: 'id', title: m.common_id(), hidden: true },
 		...environmentColumns<StackRow>(),
 		{ accessorKey: 'name', title: m.common_name(), sortable: true, cell: NameCell },
 		{ accessorKey: 'services', title: m.services(), sortable: true },
 		{ accessorKey: 'createdAt', title: m.common_created(), sortable: true, cell: CreatedCell },
 		{ accessorKey: 'updatedAt', title: m.common_updated(), sortable: true, cell: UpdatedCell }
-	] satisfies ColumnSpec<StackRow>[];
+	] satisfies ColumnSpec<StackRow>[]);
 
 	const mobileFields = [
 		{ id: 'services', label: m.services(), defaultVisible: true },
@@ -138,7 +139,8 @@
 		})}
 		title={(item: StackRow) => item.name}
 		subtitle={(item: StackRow) =>
-			(mobileFieldVisibility['createdAt'] ?? true) ? formatRelativeTime(item.createdAt) || m.common_unknown() : null}
+			(mobileFieldVisibility['createdAt'] ?? true) ? formatRelativeTime(item.createdAt) || m.common_unknown() : null
+		}
 		fields={[
 			{
 				label: m.services(),
@@ -199,4 +201,8 @@
 	{mobileFields}
 	rowActions={RowActions}
 	mobileCard={StackMobileCardSnippet}
-/>
+>
+	{#snippet emptyState()}
+		<EmptyState icon={LayersIcon} title={m.no_stacks_yet()} description={m.deploy_stack_to_run_compose_on_swarm()} />
+	{/snippet}
+</ArcaneTable>
